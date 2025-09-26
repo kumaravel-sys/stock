@@ -1,0 +1,281 @@
+/*
+Groww-style Stocks Dashboard (single-file React app)
+
+Features implemented in this file:
+- Shows 9 real company tickers (configurable) with live data from Finnhub (quote + profile).
+- Display names (aliases) are editable by you; financial data stays tied to the real ticker.
+- Password gate on first load (client-side password). You can change the password in Settings.
+- Embed your existing "open demat account" website (provide URL in Settings) to combine both apps.
+- Change background color from Settings (persisted in localStorage).
+- Intended to be hosted on GitHub Pages or any static hosting. Works with GitHub repository.
+
+Important setup steps (replace values before publishing):
+1) Add your Finnhub API key as an environment var: REACT_APP_FINNHUB_KEY.
+   - For local dev, create a .env with: REACT_APP_FINNHUB_KEY=your_key
+   - For GitHub Pages, you can inject it during build (or replace process.env... in the code with a literal key for testing only).
+
+2) THIS APP USES CLIENT-SIDE AUTH (password stored as a hash in localStorage). CLIENT-SIDE PROTECTION IS NOT SECURE
+   FOR HIGHER SECURITY, put authentication behind a server or use GitHub Pages + a serverless auth layer.
+
+3) To run locally (without VSCode requirement):
+   - Use `create-react-app` or another React tooling. This file is a single component export you can drop into src/App.jsx.
+   - `npm install` and `npm start` will run it locally.
+
+*************************************************************************
+*/
+
+import React, { useEffect, useState } from "react";
+
+// Helper: simple SHA-256 using Web Crypto API
+async function sha256Hex(message) {
+  const msgBuffer = new TextEncoder().encode(message);
+  const hashBuffer = await crypto.subtle.digest("SHA-256", msgBuffer);
+  const hashArray = Array.from(new Uint8Array(hashBuffer));
+  return hashArray.map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+const DEFAULT_TICKERS = [
+  { ticker: "AAPL", alias: "organising department" },
+  { ticker: "MSFT", alias: "models department" },
+  { ticker: "GOOGL", alias: "tech department" },
+  { ticker: "AMZN", alias: "foodstall department" },
+  { ticker: "TSLA", alias: "photography department" },
+  { ticker: "META", alias: "games department" },
+  { ticker: "NVDA", alias: "stalls department" },
+  { ticker: "JPM", alias: "finance department" },
+  { ticker: "RELIANCE.NS", alias: "seminar department" } // example of NSE ticker (Finnhub supports many exchanges)
+];
+
+// Replace with env var or literal string during build
+const FINNHUB_KEY = process.env.REACT_APP_FINNHUB_KEY || "d3aksk1r01qrtc0ckpa0d3aksk1r01qrtc0ckpag";
+
+export default function App() {
+  const [authorized, setAuthorized] = useState(false);
+  const [passwordInput, setPasswordInput] = useState("");
+  const [tickers, setTickers] = useState(() => {
+    const stored = localStorage.getItem("tickers_v1");
+    return stored ? JSON.parse(stored) : DEFAULT_TICKERS;
+  });
+  const [dataMap, setDataMap] = useState({});
+  const [bgColor, setBgColor] = useState(() => localStorage.getItem("bgColor_v1") || "#0f172a");
+  const [dematUrl, setDematUrl] = useState(() => localStorage.getItem("dematUrl_v1") || "");
+  const [adminOpen, setAdminOpen] = useState(false);
+  const [statusMsg, setStatusMsg] = useState("");
+
+  // password hash stored in localStorage under "app_pwd_hash_v1". Default = sha256("vse2k25") used only initially.
+  useEffect(() => {
+    const ensure = async () => {
+      if (!localStorage.getItem("app_pwd_hash_v1")) {
+        const defaultHash = await sha256Hex("vse2k25");
+        localStorage.setItem("app_pwd_hash_v1", defaultHash);
+      }
+    };
+    ensure();
+  }, []);
+
+  // save tickers when changed
+  useEffect(() => {
+    localStorage.setItem("tickers_v1", JSON.stringify(tickers));
+  }, [tickers]);
+
+  useEffect(() => {
+    localStorage.setItem("bgColor_v1", bgColor);
+  }, [bgColor]);
+
+  useEffect(() => {
+    localStorage.setItem("dematUrl_v1", dematUrl);
+  }, [dematUrl]);
+
+  // Fetch Finnhub data for each ticker
+  useEffect(() => {
+    if (FINNHUB_KEY === "d3aksk1r01qrtc0ckpa0d3aksk1r01qrtc0ckpag") {
+      setStatusMsg("Please set your FINNHUB API key in REACT_APP_FINNHUB_KEY to see live data.");
+      return;
+    }
+    setStatusMsg("Fetching live data...");
+    let mounted = true;
+    async function fetchAll() {
+      const next = {};
+      for (const t of tickers) {
+        try {
+          // Quote endpoint
+          const qRes = await fetch(`https://finnhub.io/api/v1/quote?symbol=${encodeURIComponent(t.ticker)}&token=${FINNHUB_KEY}`);
+          const q = await qRes.json();
+          // Profile
+          const pRes = await fetch(`https://finnhub.io/api/v1/stock/profile2?symbol=${encodeURIComponent(t.ticker)}&token=${FINNHUB_KEY}`);
+          const p = await pRes.json();
+
+          next[t.ticker] = { quote: q, profile: p, alias: t.alias };
+          // small delay to be nice with rate limits (optional)
+          await new Promise((r) => setTimeout(r, 120));
+        } catch (err) {
+          console.error(err);
+        }
+      }
+      if (mounted) {
+        setDataMap(next);
+        setStatusMsg("");
+      }
+    }
+    fetchAll();
+    const interval = setInterval(fetchAll, 30 * 1000); // refresh every 30s
+    return () => {
+      mounted = false;
+      clearInterval(interval);
+    };
+  }, [tickers]);
+
+  const tryPassword = async () => {
+    const hash = await sha256Hex(passwordInput);
+    const stored = localStorage.getItem("app_pwd_hash_v1");
+    if (hash === stored) {
+      setAuthorized(true);
+      setPasswordInput("");
+    } else {
+      alert("Wrong password");
+    }
+  };
+
+  const updateAlias = (ticker, newAlias) => {
+    setTickers((prev) => prev.map((t) => (t.ticker === ticker ? { ...t, alias: newAlias } : t)));
+  };
+
+  const updateTickerSymbol = (oldTicker, newTicker) => {
+    setTickers((prev) => prev.map((t) => (t.ticker === oldTicker ? { ...t, ticker: newTicker } : t)));
+  };
+
+  const addTicker = () => {
+    setTickers((p) => [...p, { ticker: "", alias: "" }]);
+  };
+
+  const removeTicker = (ticker) => {
+    setTickers((p) => p.filter((t) => t.ticker !== ticker));
+  };
+
+  const resetToDefault = () => {
+    setTickers(DEFAULT_TICKERS);
+  };
+
+  const setNewPassword = async (plain) => {
+    const h = await sha256Hex(plain);
+    localStorage.setItem("app_pwd_hash_v1", h);
+    alert("Password updated (client-side).");
+  };
+
+  return (
+    <div style={{ minHeight: "100vh", background: bgColor }} className="p-6 text-white font-sans">
+      {!authorized ? (
+        <div className="max-w-md mx-auto mt-24 bg-black/50 p-6 rounded-2xl shadow-lg">
+          <h1 className="text-2xl font-bold mb-4">School Stocks Dashboard</h1>
+          <p className="mb-4">Enter the password to open this site (only for students & teachers).</p>
+          <input value={passwordInput} onChange={(e) => setPasswordInput(e.target.value)} type="password" className="w-full p-2 rounded mb-3 text-black" placeholder="Password" />
+          <div className="flex gap-2">
+            <button onClick={tryPassword} className="px-4 py-2 rounded bg-green-500 text-black font-semibold">Open</button>
+            <button onClick={() => { setPasswordInput(""); }} className="px-4 py-2 rounded bg-gray-600">Clear</button>
+          </div>
+          <p className="mt-3 text-sm text-gray-300">Default (first-time) password: <b>school123</b> — change in Settings after you login.</p>
+        </div>
+      ) : (
+        <div>
+          <header className="flex items-center justify-between mb-6">
+            <h2 className="text-3xl font-bold">Groww-style Dashboard</h2>
+            <div className="flex items-center gap-3">
+              <button onClick={() => setAdminOpen((s) => !s)} className="px-3 py-2 rounded bg-slate-800">Settings</button>
+              <button onClick={() => { setAuthorized(false); }} className="px-3 py-2 rounded bg-red-600 text-black">Lock</button>
+            </div>
+          </header>
+
+          {adminOpen && (
+            <div className="mb-6 bg-black/40 p-4 rounded">
+              <h3 className="font-semibold mb-2">Admin / Settings</h3>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-sm">Background color</label>
+                  <input type="color" value={bgColor} onChange={(e) => setBgColor(e.target.value)} className="mt-2 p-1 rounded" />
+                  <div className="mt-2 text-sm">Preview: <span style={{ background: bgColor }} className="inline-block w-6 h-6 align-middle rounded" /></div>
+                </div>
+                <div>
+                  <label className="block text-sm">Embed Demat Website URL</label>
+                  <input value={dematUrl} onChange={(e) => setDematUrl(e.target.value)} placeholder="https://your-demat-site.example" className="mt-2 p-2 w-full rounded text-black" />
+                </div>
+                <div>
+                  <label className="block text-sm">Change Password (client-side)</label>
+                  <input id="newpwd" placeholder="new password" className="mt-2 p-2 w-full rounded text-black" />
+                  <button onClick={async () => { const v = document.getElementById("newpwd").value; if (v.length < 4) return alert("Use 4+ chars"); await setNewPassword(v); }} className="mt-2 px-3 py-2 rounded bg-emerald-400 text-black">Set Password</button>
+                </div>
+                <div>
+                  <label className="block text-sm">Tickers (edit symbol or alias)</label>
+                  <div className="mt-2 space-y-2 max-h-56 overflow-auto">
+                    {tickers.map((t) => (
+                      <div key={t.ticker + t.alias} className="flex gap-2">
+                        <input value={t.ticker} onChange={(e) => updateTickerSymbol(t.ticker, e.target.value.toUpperCase())} className="p-2 rounded text-black w-32" />
+                        <input value={t.alias} onChange={(e) => updateAlias(t.ticker, e.target.value)} className="p-2 rounded text-black flex-1" />
+                        <button onClick={() => removeTicker(t.ticker)} className="px-2 rounded bg-red-500">Del</button>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="mt-2 flex gap-2">
+                    <button onClick={addTicker} className="px-3 py-1 rounded bg-blue-500">Add</button>
+                    <button onClick={resetToDefault} className="px-3 py-1 rounded bg-gray-600">Reset defaults</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          <main>
+            <p className="text-sm text-gray-200 mb-3">{statusMsg}</p>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              {tickers.map((t) => {
+                const d = dataMap[t.ticker] || {};
+                const q = d.quote || {};
+                const price = q.c || null;
+                const change = q.d || null;
+                const percent = q.dp || null;
+                const logo = d.profile?.logo || null;
+                const currency = d.profile?.currency || "";
+
+                return (
+                  <div key={t.ticker} className="bg-black/40 p-4 rounded-2xl shadow min-h-[140px]">
+                    <div className="flex items-start justify-between">
+                      <div>
+                        <div className="flex items-center gap-3">
+                          {logo ? <img src={logo} alt="logo" className="w-10 h-10 rounded" /> : <div className="w-10 h-10 bg-slate-700 rounded flex items-center justify-center">{t.alias?.charAt(0) || "?"}</div>}
+                          <div>
+                            <div className="font-semibold text-lg">{t.alias}</div>
+                            <div className="text-xs text-gray-300">{t.ticker}</div>
+                          </div>
+                        </div>
+                      </div>
+                      <div className="text-right">
+                        <div className="font-bold text-xl">{price !== null ? `${price} ${currency}` : "—"}</div>
+                        <div className={`text-sm ${percent >= 0 ? "text-green-400" : "text-red-400"}`}>{percent !== null ? `${percent.toFixed(2)}%` : "—"}</div>
+                      </div>
+                    </div>
+
+                    <div className="mt-3 text-sm text-gray-300">
+                      <div>Open: {q.o ?? "—"}</div>
+                      <div>High: {q.h ?? "—"}</div>
+                      <div>Low: {q.l ?? "—"}</div>
+                    </div>
+
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Embedded demat site */}
+            {dematUrl && (
+              <div className="mt-6 bg-black/30 p-4 rounded">
+                <h3 className="font-semibold mb-2">Demat Account (embedded)</h3>
+                <iframe title="demat-frame" src={dematUrl} className="w-full h-96 rounded border-0" />
+              </div>
+            )}
+
+            <footer className="mt-8 text-sm text-gray-300">Built for school use — client-side demo. Replace client-side auth with server auth for production.</footer>
+          </main>
+        </div>
+      )}
+    </div>
+  );
+}
